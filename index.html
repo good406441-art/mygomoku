@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>五子棋</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        body { text-align: center; background: #2c3e50; color: white; font-family: sans-serif; padding: 20px; }
+        .panel { background: #34495e; padding: 15px; border-radius: 10px; display: inline-block; margin-bottom: 10px; border: 2px solid #e67e22; }
+        canvas { background: #deb887; border: 8px solid #8b4513; cursor: pointer; display: block; margin: 0 auto; box-shadow: 0 10px 20px rgba(0,0,0,0.5); }
+        #status { font-size: 26px; margin: 15px; color: #f1c40f; font-weight: bold; }
+        #my-role { font-size: 18px; color: #2ecc71; margin-bottom: 10px; font-weight: bold; }
+        button { padding: 10px 20px; cursor: pointer; background: #e67e22; border: none; color: white; border-radius: 5px; font-size: 16px; }
+        input { padding: 10px; width: 150px; border-radius: 5px; border: none; outline: none; text-align: center; font-size: 16px; }
+    </style>
+</head>
+<body>
+    <h1>五子棋</h1>
+    
+    <div class="panel">
+        <input type="text" id="room-id" value="game777">
+        <button onclick="initFirebase()">GO</button>
+        <div id="my-role">NOT YET GET ID</div>
+    </div>
+
+    <div id="status">ID</div>
+    <canvas id="board" width="450" height="450"></canvas>
+    <br>
+    <button onclick="resetServerGame()" style="background:#c0392b;">RESTART</button>
+
+    <script>
+        const canvas = document.getElementById('board');
+        const ctx = canvas.getContext('2d');
+        const step = 30;
+        let board = Array(15).fill(0).map(() => Array(15).fill(0));
+        let roomRef = null, gameOver = false, myColor = null;
+
+        function drawBaseBoard() {
+            ctx.clearRect(0, 0, 450, 450); // CLEAN
+            ctx.fillStyle = "#deb887";
+            ctx.fillRect(0, 0, 450, 450);
+            
+            // --- 關鍵修正：重設繪圖樣式 ---
+            ctx.strokeStyle = "#000000"; 
+            ctx.lineWidth = 1; 
+            ctx.globalAlpha = 1.0;
+            
+            for(let i=0; i<15; i++) {
+                ctx.beginPath(); ctx.moveTo(15, 15+i*step); ctx.lineTo(435, 15+i*step); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(15+i*step, 15); ctx.lineTo(15+i*step, 435); ctx.stroke();
+            }
+        }
+        drawBaseBoard();
+
+        function initFirebase() {
+            // 1. 如果之前有連線，先切斷
+            if (roomRef) roomRef.off();
+            
+            const roomId = document.getElementById('room-id').value;
+            if(!roomId) return alert("ID");
+
+            // --- ⚠️ 這裡貼上你的 Firebase Config ---
+          const firebaseConfig = {
+  apiKey: "AIzaSyCLj3smg_AW32yOj5D8nucl_K9z9eH0eBs",
+  authDomain: "my-gomoku-de6ad.firebaseapp.com",
+  databaseURL: "https://my-gomoku-de6ad-default-rtdb.firebaseio.com",
+  projectId: "my-gomoku-de6ad",
+  storageBucket: "my-gomoku-de6ad.firebasestorage.app",
+  messagingSenderId: "389920720068",
+  appId: "1:389920720068:web:64eb403980877b6381b591",
+  measurementId: "G-YES927SPQG"
+};
+
+            if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+            roomRef = firebase.database().ref('multiplayer_gomoku/' + roomId);
+            
+            // 2. 身分鎖定 (Transaction)
+            roomRef.child('players').transaction((currentData) => {
+                if (currentData === null) {
+                    myColor = 'black';
+                    return { black: true };
+                } else if (!currentData.white) {
+                    myColor = 'white';
+                    return { ...currentData, white: true };
+                }
+                myColor = 'white'; 
+                return currentData;
+            }, (error, committed, snapshot) => {
+                document.getElementById('my-role').innerText = "你的身分：" + (myColor === 'black' ? "BLACK (先手)" : "WHITE (後手)");
+            });
+
+            // 3. 監聽數據變化
+            roomRef.on('value', (snapshot) => {
+                const data = snapshot.val();
+                if (data && data.moves) {
+                    syncBoard(data.moves);
+                } else {
+                    localClear();
+                }
+            });
+        }
+
+        function syncBoard(movesData) {
+            drawBaseBoard();
+            board = Array(15).fill(0).map(() => Array(15).fill(0));
+            const moves = Object.values(movesData);
+
+            moves.forEach((m, i) => {
+                const color = (i % 2 === 0) ? 'black' : 'white';
+                drawPiece(m.x, m.y, color);
+                board[m.y][m.x] = (color === 'black' ? 1 : 2);
+            });
+
+            const count = moves.length;
+            const currentTurn = (count % 2 === 0) ? 'black' : 'white';
+            
+            // 檢查勝負
+            const lastIdx = count - 1;
+            const lastMove = moves[lastIdx];
+            if (lastMove) {
+                const winPath = checkWin(lastMove.x, lastMove.y, (lastIdx % 2 === 0 ? 1 : 2));
+                if (winPath) {
+                    drawWinLine(winPath.start, winPath.end);
+                    document.getElementById('status').innerText = (lastIdx % 2 === 0 ? "黑子" : "白子") + " 獲勝！";
+                    document.getElementById('status').style.color = "#ff4757";
+                    gameOver = true;
+                    return;
+                }
+            }
+
+            if (currentTurn === myColor) {
+                document.getElementById('status').innerText = "🔴 輪到你下棋了！";
+                document.getElementById('status').style.color = "#2ecc71";
+            } else {
+                document.getElementById('status').innerText = `⏳ 等待對方 (${currentTurn === 'black'?'黑子':'白子'}) ...`;
+                document.getElementById('status').style.color = "#f1c40f";
+            }
+            gameOver = false;
+        }
+
+        function drawPiece(x, y, color) {
+            ctx.save(); // 保存狀態
+            ctx.beginPath(); 
+            ctx.arc(15 + x*step, 15 + y*step, 13, 0, Math.PI * 2);
+            ctx.fillStyle = color; 
+            ctx.shadowBlur = 5; ctx.shadowColor = "rgba(0,0,0,0.5)"; // 棋子陰影
+            ctx.fill(); 
+            ctx.strokeStyle = (color === 'black') ? "#333" : "#ccc";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore(); // 恢復狀態
+        }
+
+        function drawWinLine(s, e) {
+            ctx.beginPath();
+            ctx.moveTo(15 + s.x*step, 15 + s.y*step);
+            ctx.lineTo(15 + e.x*step, 15 + e.y*step);
+            ctx.strokeStyle = "red"; 
+            ctx.lineWidth = 6; // 這邊設粗線沒關係，因為 drawBaseBoard 會重設
+            ctx.lineCap = "round";
+            ctx.stroke();
+        }
+
+        canvas.onclick = (e) => {
+            if (!roomRef || gameOver) return;
+            
+            roomRef.child('moves').once('value', snapshot => {
+                const count = snapshot.numChildren();
+                const currentTurn = (count % 2 === 0) ? 'black' : 'white';
+                
+                if (currentTurn !== myColor) return;
+
+                const rect = canvas.getBoundingClientRect();
+                const x = Math.round((e.clientX - rect.left - 15) / step);
+                const y = Math.round((e.clientY - rect.top - 15) / step);
+                if (x >= 0 && x < 15 && y >= 0 && y < 15 && board[y][x] === 0) {
+                    roomRef.child('moves').push({x, y});
+                }
+            });
+        };
+
+        function checkWin(x, y, val) {
+            const dirs = [[1,0], [0,1], [1,1], [1,-1]];
+            for(let [dx, dy] of dirs) {
+                let count = 1;
+                let startPos = {x, y}, endPos = {x, y};
+                let tx = x + dx, ty = y + dy;
+                while(tx>=0 && tx<15 && ty>=0 && ty<15 && board[ty][tx] === val) { 
+                    count++; endPos = {x: tx, y: ty}; tx+=dx; ty+=dy; 
+                }
+                tx = x - dx; ty = y - dy;
+                while(tx>=0 && tx<15 && ty>=0 && ty<15 && board[ty][tx] === val) { 
+                    count++; startPos = {x: tx, y: ty}; tx-=dx; ty-=dy; 
+                }
+                if (count >= 5) return {start: startPos, end: endPos};
+            }
+            return null;
+        }
+
+        function resetServerGame() { 
+            if(roomRef) {
+                // 清除所有步數以及玩家身分，讓換房或重開更乾淨
+                roomRef.remove(); 
+            }
+        }
+
+        function localClear() {
+            board = Array(15).fill(0).map(() => Array(15).fill(0));
+            gameOver = false; 
+            drawBaseBoard(); // 這裡現在會正確重設 lineWidth 了
+            document.getElementById('status').innerText = "遊戲已重設，黑子先手";
+            document.getElementById('status').style.color = "#f1c40f";
+        }
+    </script>
+</body>
+</html>
